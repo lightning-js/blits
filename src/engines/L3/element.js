@@ -1113,12 +1113,15 @@ export default (config, component) => {
   if (inspectorEnabled === null) {
     inspectorEnabled = Settings.get('inspector', false)
   }
-  return Object.assign(Object.create(Element), {
-    eol: false,
-    props: {},
-    scheduledTransitions: {},
-    debounceTimeouts: {},
-    config,
-    component,
-  })
+
+  const element = Object.create(Element)
+
+  element.eol = false
+  element.props = {}
+  element.scheduledTransitions = {}
+  element.debounceTimeouts = {}
+  element.config = config
+  element.component = component
+
+  return element
 }
