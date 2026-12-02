@@ -25,6 +25,7 @@ import sinon from 'sinon'
 import { CoreNode, CoreTextNode } from '@lightningjs/renderer'
 import colors from '../../lib/colors/colors.js'
 import shaders from '../../lib/shaders/shaders.js' // Changed from './shaderLoader.js'
+import Settings from '../../settings.js'
 
 initLog()
 
@@ -134,8 +135,159 @@ test('Element - Set `w` property', (assert) => {
   el.set('w', 100)
 
   assert.equal(el.node['w'], 100, 'Node w parameter should be set')
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
   assert.equal(el.props.raw['w'], 100, "Props' raw map entry should be added")
+  assert.end()
+})
+
+test('Element - Direct compound updates tolerate nested updates from renderer setters', (assert) => {
+  assert.capture(renderer, 'createNode', () => new EventEmitter())
+  const el = createElement()
+  const writes = []
+  Object.defineProperty(el.node, 'scaleX', {
+    set(value) {
+      writes.push(value)
+      el.set('x', 30)
+    },
+  })
+
+  el.set('scale', { x: 0.5, y: 0.75 })
+  el.set('direction', 'vertical')
+
+  assert.deepEqual(writes, [0.5], 'Renderer setter runs once')
+  assert.equal(el.node.scaleY, 0.75, 'Nested update does not replace the remaining outputs')
+  assert.equal(el.node.x, 30, 'Nested update reaches the renderer')
+  assert.equal(el.props.direction, 'vertical', 'Framework configuration stays on the element')
+  assert.notOk('direction' in el.node, 'Framework configuration is not forwarded to the renderer')
+  assert.end()
+})
+
+test('Element - Source updates configure texture loading before invoking the renderer', (assert) => {
+  assert.capture(renderer, 'createNode', () => new EventEmitter())
+  const el = createElement()
+  let loaded
+  Object.defineProperty(el.node, 'src', {
+    set(src) {
+      loaded = {
+        src,
+        imageType: this.imageType,
+        autosize: this.autosize,
+        keepAlive: this.textureOptions.preventCleanup,
+      }
+    },
+  })
+
+  el.set('fit', 'contain')
+  el.set('src', { src: 'image.svg', type: 'svg', keepAlive: true })
+
+  assert.deepEqual(
+    loaded,
+    { src: 'image.svg', imageType: 'svg', autosize: true, keepAlive: true },
+    'Source setter sees the complete texture configuration'
+  )
+  assert.equal(el.node.textureOptions.resizeMode.type, 'contain', 'Existing fit is preserved')
+  assert.end()
+})
+
+test('Element - Compound transitions collect outputs without writing target values', (assert) => {
+  assert.capture(renderer, 'createNode', () => new EventEmitter())
+  const el = createElement()
+  const animate = assert.capture(el, 'animate')
+  const transition = { value: { x: 0.5, y: 0.75 }, duration: 50 }
+
+  el.set('mount', { transition })
+
+  assert.deepEqual(
+    animate().map((call) => call.args),
+    [
+      ['mountX', 0.5, transition],
+      ['mountY', 0.75, transition],
+    ],
+    'Each transformed property retains the original transition options'
+  )
+  assert.notOk('mountX' in el.node, 'Animation target is not assigned immediately')
+  assert.notOk('mountY' in el.node, 'Neither compound output is assigned immediately')
+
+  el.set('mount', { transition: { value: { x: 0.25, y: 1 }, duration: 0 } })
+
+  assert.equal(el.node.mountX, 0.25, 'Zero-duration compound output is assigned directly')
+  assert.equal(el.node.mountY, 1, 'Both zero-duration outputs reach the node')
+  assert.equal(animate().length, 0, 'Zero-duration updates do not schedule animations')
+  assert.end()
+})
+
+test('Element - Text containment is independent of the output destination', (assert) => {
+  const create = assert.capture(renderer, 'createTextNode', () => new EventEmitter())
+  for (const dimensions of [
+    { maxwidth: 200, maxheight: 100 },
+    { maxheight: 100, maxwidth: 200 },
+  ]) {
+    createElement({ props: { __textnode: true, ...dimensions } })
+    assert.equal(create().at(-1).args[0].contain, 'both', 'Creation combines both constraints')
+
+    const el = createElement({ props: { __textnode: true } })
+    for (const key of Object.keys(dimensions)) {
+      el.set(key, dimensions[key])
+    }
+    assert.equal(el.node.contain, 'both', 'Successive direct updates combine both constraints')
+
+    el.set('contain', 'width')
+    el.set('maxheight', 150)
+    assert.equal(el.node.contain, 'width', 'Explicit containment takes precedence')
+
+    const animate = assert.capture(el, 'animate')
+    el.set('maxwidth', { transition: { value: 300, duration: 50 } })
+    assert.deepEqual(
+      animate()[0].args,
+      ['maxWidth', 300, { value: 300, duration: 50 }],
+      'Transition collection respects explicit containment'
+    )
+  }
+  assert.end()
+})
+
+test('Element - Explicit shaders reach creation config and reuse matching live shaders', (assert) => {
+  const shader = assert.capture(renderer, 'createShader', (type, props) => ({
+    shaderKey: type,
+    props,
+  }))
+  const create = assert.capture(renderer, 'createNode', (props) =>
+    Object.assign(new EventEmitter(), { shader: props.shader })
+  )
+  const el = createElement({ props: { shader: { type: 'custom', amount: 1 } } })
+  const initial = create()[0].args[0].shader
+
+  assert.equal(initial.shaderKey, 'custom', 'Explicit shader is supplied when creating the node')
+  el.set('shader', { type: 'custom', amount: 2 })
+  assert.equal(el.node.shader, initial, 'Matching shader is updated rather than recreated')
+  assert.equal(el.node.shader.props.amount, 2, 'Live shader receives new properties')
+  assert.equal(shader().length, 1, 'Only the initial shader is created')
+  assert.end()
+})
+
+test('Element - Inspector metadata preserves user data across direct updates', async (assert) => {
+  const previous = Settings.get('inspector', false)
+  Settings.set('inspector', true)
+  try {
+    const { default: create } = await import('./element.js?inspector-destination-test')
+    assert.capture(renderer, 'createNode', (props) =>
+      Object.assign(new EventEmitter(), { data: props.data, destroy() {} })
+    )
+    const el = create({ parent: { node: {} } }, testComponent)
+    el.populate({ 'inspector-data': { label: 'item' } })
+    el.set('x', 20)
+    el.setInspectorMetadata({ 'blits-componentType': 'Item' })
+    el.setInspectorMetadata({ 'blits-isTransitioning': true })
+
+    assert.deepEqual(
+      el.node.data,
+      { label: 'item', 'blits-componentType': 'Item', 'blits-isTransitioning': true },
+      'User data and successive framework metadata survive unrelated updates'
+    )
+    el.destroy()
+    assert.doesNotThrow(() => el.setInspectorMetadata({ label: 'destroyed' }))
+  } finally {
+    Settings.set('inspector', previous)
+  }
   assert.end()
 })
 
@@ -146,7 +298,6 @@ test('Element- Set `w` property in percentage', (assert) => {
   el.set('w', '50%')
 
   assert.equal(el.node['w'], 960, 'Node w parameter should be set to 960')
-  assert.equal(el.props.props['w'], 960, 'Props w parameter should be set')
   assert.equal(el.props.raw['w'], '50%', "Props' raw map entry should be added")
 
   assert.end()
@@ -159,7 +310,6 @@ test('Element - Set `h` property', (assert) => {
   el.set('h', 100)
 
   assert.equal(el.node['h'], 100, 'Node h parameter should be set')
-  assert.equal(el.props.props['h'], 100, 'Props h parameter should be set')
   assert.equal(el.props.raw['h'], 100, "Props' raw map entry should be added")
   assert.end()
 })
@@ -171,7 +321,6 @@ test('Element- Set `h` property in percentage', (assert) => {
   el.set('h', '50%')
 
   assert.equal(el.node['h'], 540, 'Node h parameter should be set to 540')
-  assert.equal(el.props.props['h'], 540, 'Props h parameter should be set')
   assert.equal(el.props.raw['h'], '50%', "Props' raw map entry should be added")
 
   assert.end()
@@ -184,7 +333,6 @@ test('Element - Set `x` property', (assert) => {
   el.set('x', 100)
 
   assert.equal(el.node['x'], 100, 'Node x parameter should be set')
-  assert.equal(el.props.props['x'], 100, 'Props x parameter should be set')
   assert.equal(el.props.raw['x'], 100, "Props' raw map entry should be added")
   assert.end()
 })
@@ -196,7 +344,6 @@ test('Element- Set `x` property in percentage', (assert) => {
   el.set('x', '50%')
 
   assert.equal(el.node['x'], 960, 'Node x parameter should be set to 960')
-  assert.equal(el.props.props['x'], 960, 'Props x parameter should be set')
   assert.equal(el.props.raw['x'], '50%', "Props' raw map entry should be added")
 
   assert.end()
@@ -209,7 +356,6 @@ test('Element - Set `y` property', (assert) => {
   el.set('y', 100)
 
   assert.equal(el.node['y'], 100, 'Node y parameter should be set')
-  assert.equal(el.props.props['y'], 100, 'Props y parameter should be set')
   assert.equal(el.props.raw['y'], 100, "Props' raw map entry should be added")
   assert.end()
 })
@@ -221,7 +367,6 @@ test('Element- Set `y` property in percentage', (assert) => {
   el.set('y', '50%')
 
   assert.equal(el.node['y'], 540, 'Node y parameter should be set to 540')
-  assert.equal(el.props.props['y'], 540, 'Props y parameter should be set')
   assert.equal(el.props.raw['y'], '50%', "Props' raw map entry should be added")
 
   assert.end()
@@ -236,8 +381,6 @@ test('Element - Set `mount` property', (assert) => {
 
   assert.equal(el.node['mountX'], 10, 'Node mountX parameter should be set')
   assert.equal(el.node['mountY'], 20, 'Node mountY parameter should be set')
-  assert.equal(el.props.props['mountX'], 10, 'Props mountX parameter should be set')
-  assert.equal(el.props.props['mountY'], 20, 'Props mountY parameter should be set')
   assert.equal(el.props.raw['mount'], value, "Props' raw map entry should be added")
   assert.end()
 })
@@ -249,7 +392,6 @@ test('Element - Set `color` property', (assert) => {
   el.set('color', 'azure')
 
   assert.equal(el.node['color'], '0xf0ffffff', 'Node color parameter should be set')
-  assert.equal(el.props.props['color'], '0xf0ffffff', 'Props color parameter should be set')
   assert.equal(el.props.raw['color'], 'azure', "Props' raw map entry should be added")
   assert.end()
 })
@@ -278,12 +420,10 @@ test('Element - Packed color updates use renderer setters', (assert) => {
     el.node = Object.assign(Object.create(Node.prototype), { props: { color: 0 }, updateType: 0 })
     const normalize = sinon.spy(colors, 'normalize')
     try {
-      const transformed = el.props.props
       for (const color of [0x12345678, 0x800000ff, 0xffffffff, 0]) {
         el.set('color', color)
         assert.equal(el.node.color, color, 'Packed color reaches renderer unchanged')
         assert.equal(el.props.raw.color, color, 'Raw color stays synchronized')
-        assert.equal(el.props.props, transformed, 'Numeric updates reuse the property container')
         assert.ok(el.node.updateType, 'Renderer is invalidated')
         el.node.updateType = 0
         el.set('color', color)
@@ -319,9 +459,8 @@ test('Element - Set `src` property', (assert) => {
   el.set('src', value)
 
   assert.equal(el.node['src'], value, 'Node src parameter should be set')
-  assert.equal(el.props.props['src'], value, 'Props src parameter should be set')
   assert.equal(el.props.raw['src'], value, "Props' raw map entry should be added")
-  assert.equal(el.props.props['color'], 0xffffffff, 'Props default color parameter should be set')
+  assert.equal(el.node['color'], 0xffffffff, 'Props default color parameter should be set')
   assert.end()
 })
 
@@ -340,11 +479,6 @@ test('Element - Set `src` property with keepAlive option', (assert) => {
     true,
     'Node textureOptions.preventCleanup should be true'
   )
-  assert.equal(
-    el.props.props['textureOptions']['preventCleanup'],
-    true,
-    'Props textureOptions.preventCleanup should be true'
-  )
   assert.equal(el.props.raw['src'], value, "Props' raw map entry should be added")
   assert.end()
 })
@@ -361,11 +495,6 @@ test('Element - Update `src.keepAlive` reactively', (assert) => {
     false,
     'Node textureOptions.preventCleanup should be updated to false'
   )
-  assert.equal(
-    el.props.props['textureOptions']['preventCleanup'],
-    false,
-    'Props textureOptions.preventCleanup should be updated to false'
-  )
   assert.end()
 })
 
@@ -376,9 +505,8 @@ test('Element - Set `texture` property', (assert) => {
   el.set('texture', 'foo')
 
   assert.equal(el.node['texture'], 'foo', 'Node texture parameter should be set')
-  assert.equal(el.props.props['texture'], 'foo', 'Props texture parameter should be set')
   assert.equal(el.props.raw['texture'], 'foo', "Props' raw map entry should be added")
-  assert.equal(el.props.props['color'], 0xffffffff, 'Props default color parameter should be set')
+  assert.equal(el.node['color'], 0xffffffff, 'Props default color parameter should be set')
   assert.end()
 })
 
@@ -399,11 +527,6 @@ test('Element - Set `fit` property with a string type value', (assert) => {
     fitVal,
     'Node resizeMode "type" parameter should be set'
   )
-  assert.equal(
-    el.props.props['textureOptions']['resizeMode']['type'],
-    fitVal,
-    'Props textureOptions parameter should be set'
-  )
   assert.equal(el.props.raw['fit'], fitVal, "Props' raw map entry should be added")
   assert.end()
 })
@@ -419,11 +542,6 @@ test('Element - Set `fit` property with an object type value', (assert) => {
     el.node['textureOptions']['resizeMode']['type'],
     'cover',
     'Node resizeMode "type" parameter should be set'
-  )
-  assert.equal(
-    el.props.props['textureOptions']['resizeMode']['type'],
-    'cover',
-    'Props textureOptions parameter should be set'
   )
   assert.equal(
     el.node['textureOptions']['resizeMode']['clipX'],
@@ -452,11 +570,6 @@ test('Element - Set `fit` property with position key as a string type value', (a
     'Node resizeMode "type" parameter should be set'
   )
   assert.equal(
-    el.props.props['textureOptions']['resizeMode']['type'],
-    'cover',
-    'Props textureOptions parameter should be set'
-  )
-  assert.equal(
     el.node['textureOptions']['resizeMode']['clipX'],
     1,
     'Node resizeMode "clipX" parameter should be set to correct value'
@@ -483,12 +596,12 @@ test('Element - Set `fit` property should not set not required keys', (assert) =
     'Node resizeMode "type" parameter should be set'
   )
   assert.equal(
-    el.props.props['textureOptions']['resizeMode']['dummy1'],
+    el.node['textureOptions']['resizeMode']['dummy1'],
     undefined,
     'Props resizeMode "dummy1" parameter should not be set'
   )
   assert.equal(
-    el.props.props['textureOptions']['resizeMode']['dummy2'],
+    el.node['textureOptions']['resizeMode']['dummy2'],
     undefined,
     'Props resizeMode "dummy2" parameter should not be set'
   )
@@ -542,13 +655,11 @@ test('Element - Set `placement` property with value `center`', (assert) => {
   el.set('placement', 'center')
 
   assert.equal(el.node['mountX'], 0.5, 'Node mountX parameter should set to 0.5')
-  assert.equal(el.props.props['mountX'], 0.5, 'Props mountX parameter should set to 0.5')
   assert.equal(
     el.node['x'],
     960,
     'Node x parameter should set to half of parent node width (w), 960'
   )
-  assert.equal(el.props.props['x'], 960, 'props x parameter should be set to 960')
   assert.equal(
     el.node['y'],
     undefined,
@@ -565,13 +676,11 @@ test('Element - Set `placement` property with value `right`', (assert) => {
   el.set('placement', 'right')
 
   assert.equal(el.node['mountX'], 1, 'Node mountX parameter should set to 1')
-  assert.equal(el.props.props['mountX'], 1, 'Props mountX parameter should set to 1')
   assert.equal(
     el.node['x'],
     1920,
     'Node x parameter should set to parent node full width (w), 1920'
   )
-  assert.equal(el.props.props['x'], 1920, 'props x parameter should be set to 1920')
   assert.equal(
     el.node['y'],
     undefined,
@@ -588,9 +697,7 @@ test('Element - Set `placement` property with value `middle`', (assert) => {
   el.set('placement', 'middle')
 
   assert.equal(el.node['mountY'], 0.5, 'Node mountY parameter should set to 0.5')
-  assert.equal(el.props.props['mountY'], 0.5, 'Props mountY parameter should set to 0.5')
   assert.equal(el.node['y'], 540, 'Node Y parameter should set to half of parent node height, 540')
-  assert.equal(el.props.props['y'], 540, 'props Y parameter should be set to 540')
   assert.equal(
     el.node['x'],
     undefined,
@@ -607,9 +714,7 @@ test('Element - Set `placement` property with value `bottom`', (assert) => {
   el.set('placement', 'bottom')
 
   assert.equal(el.node['mountY'], 1, 'Node mountY parameter should set to 1')
-  assert.equal(el.props.props['mountY'], 1, 'Props mountY parameter should set to 1')
   assert.equal(el.node['y'], 1080, 'Node Y parameter should set to parent node full height, 1080')
-  assert.equal(el.props.props['y'], 1080, 'props Y parameter should be set to 1080')
   assert.equal(
     el.node['x'],
     undefined,
@@ -626,9 +731,7 @@ test('Element - Set `placement` property with value `bottom` & x = 300', (assert
   el.set('placement', 'bottom')
 
   assert.equal(el.node['mountY'], 1, 'Node mountY parameter should set to 1')
-  assert.equal(el.props.props['mountY'], 1, 'Props mountY parameter should set to 1')
   assert.equal(el.node['y'], 1080, 'Node Y parameter should set to parent node full height, 1080')
-  assert.equal(el.props.props['y'], 1080, 'props Y parameter should be set to 1080')
 
   el.set('x', 300)
 
@@ -644,7 +747,6 @@ test('Element - Set `placement` property with object value `{x:"center", y:"midd
   el.set('placement', "{x:'center', y:'middle'}")
 
   assert.equal(el.node['mountX'], 0.5, 'Node mountX parameter should set to 0.5')
-  assert.equal(el.props.props['mountX'], 0.5, 'Props mountX parameter should set to 0.5')
   assert.equal(
     el.node['x'],
     960,
@@ -652,7 +754,6 @@ test('Element - Set `placement` property with object value `{x:"center", y:"midd
   )
 
   assert.equal(el.node['mountY'], 0.5, 'Node mountY parameter should set to 0.5')
-  assert.equal(el.props.props['mountY'], 0.5, 'Props mountY parameter should set to 0.5')
   assert.equal(el.node['y'], 540, 'Node Y parameter should set to half of parent node height, 540')
 
   assert.end()
@@ -665,7 +766,6 @@ test('Element - Set `placement` property with object value `{x:"center", y:"bott
   el.set('placement', "{x:'center', y:'bottom'}")
 
   assert.equal(el.node['mountX'], 0.5, 'Node mountX parameter should set to 0.5')
-  assert.equal(el.props.props['mountX'], 0.5, 'Props mountX parameter should set to 0.5')
   assert.equal(
     el.node['x'],
     960,
@@ -673,7 +773,6 @@ test('Element - Set `placement` property with object value `{x:"center", y:"bott
   )
 
   assert.equal(el.node['mountY'], 1, 'Node mountY parameter should set to 1')
-  assert.equal(el.props.props['mountY'], 1, 'Props mountY parameter should set to 1')
   assert.equal(el.node['y'], 1080, 'Node Y parameter should set to parent node full height , 1080')
 
   assert.end()
@@ -686,7 +785,6 @@ test('Element - Set `placement` property with object value `{x:"right", y:"middl
   el.set('placement', "{x:'right', y:'middle'}")
 
   assert.equal(el.node['mountX'], 1, 'Node mountX parameter should set to 1')
-  assert.equal(el.props.props['mountX'], 1, 'Props mountX parameter should set to 1')
   assert.equal(
     el.node['x'],
     1920,
@@ -694,7 +792,6 @@ test('Element - Set `placement` property with object value `{x:"right", y:"middl
   )
 
   assert.equal(el.node['mountY'], 0.5, 'Node mountY parameter should set to 0.5')
-  assert.equal(el.props.props['mountY'], 0.5, 'Props mountY parameter should set to 0.5')
   assert.equal(el.node['y'], 540, 'Node Y parameter should set to half of parent node height, 540')
 
   assert.end()
@@ -707,7 +804,6 @@ test('Element - Set `placement` property with object value `{x:"right", y:"botto
   el.set('placement', "{x:'right', y:'bottom'}")
 
   assert.equal(el.node['mountX'], 1, 'Node mountX parameter should set to 1')
-  assert.equal(el.props.props['mountX'], 1, 'Props mountX parameter should set to 1')
   assert.equal(
     el.node['x'],
     1920,
@@ -715,7 +811,6 @@ test('Element - Set `placement` property with object value `{x:"right", y:"botto
   )
 
   assert.equal(el.node['mountY'], 1, 'Node mountY parameter should set to 1')
-  assert.equal(el.props.props['mountY'], 1, 'Props mountY parameter should set to 1')
   assert.equal(el.node['y'], 1080, 'Node Y parameter should set to parent node height, 1080')
 
   assert.end()
@@ -728,9 +823,7 @@ test('Element - Set `float` property with value `unknown`', (assert) => {
   el.set('float', 'unknown')
 
   assert.equal(el.node['mountX'], undefined, 'Node mountX parameter should not be changed')
-  assert.equal(el.props.props['mountX'], undefined, 'Props mountX parameter should not be changed')
   assert.equal(el.node['x'], undefined, 'Node x parameter should not get updated')
-  assert.equal(el.props.props['x'], undefined, 'props x parameter should not be changed')
 
   assert.end()
 })
@@ -747,7 +840,6 @@ test('Element - Set `show` property as false', (assert) => {
   elementRef = el
 
   assert.equal(el.node['alpha'], 0, 'Node alpha parameter should set to 0')
-  assert.equal(el.props.props['alpha'], 0, 'Props alpha parameter should set')
 
   assert.end()
 })
@@ -758,7 +850,6 @@ test('Element - Set `show` property as false', (assert) => {
   el.set('show', true)
 
   assert.equal(el.node['alpha'], 1, 'Node alpha parameter should be set')
-  assert.equal(el.props.props['alpha'], 1, 'Props alpha parameter should be set')
   assert.equal(el.node['w'], 960, 'Node w parameter should be set')
   assert.equal(el.node['h'], 540, 'Node h parameter should be set')
 
@@ -768,10 +859,12 @@ test('Element - Set `show` property as false', (assert) => {
 test('Element - Set `w` property through transition', (assert) => {
   assert.capture(renderer, 'createNode', () => new CustomNode())
   const el = createElement()
+  const animate = assert.capture(el, 'animate')
 
   el.set('w', { transition: { value: 100 } })
 
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
+  assert.deepEqual(animate()[0].args, ['w', 100, { value: 100 }], 'Transformed value is animated')
+  assert.equal(el.node.w, 0, 'Transition does not write its target value immediately')
   assert.end()
 })
 
@@ -782,7 +875,7 @@ test('Element - Listen to transition start callback on `w` prop changes', (asser
 
   el.set('w', { transition: { value: 100, start: startSpy } })
 
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
+  assert.equal(el.node.w, 0, 'Transition starts from the current node value')
   setTimeout(() => {
     assert.ok(startSpy.calledOnce, 'Transition start callback should be called once')
     assert.equal(
@@ -811,12 +904,19 @@ test('Element - Listen to transition start callback on `w` prop changes', (asser
 
 test('Element - Cancel transition running on same prop `W` ', (assert) => {
   assert.capture(renderer, 'createNode', () => new CustomNode())
-  const el = createElement()
-
-  el.set('w', { transition: { value: 50 } })
-  el.set('w', { transition: { value: 100 } })
-
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
+  const clock = sinon.useFakeTimers()
+  try {
+    const el = createElement()
+    const animate = sinon.spy(el.node, 'animate')
+    el.set('w', { transition: { value: 50 } })
+    el.set('w', { transition: { value: 100 } })
+    clock.tick(0)
+    assert.equal(animate.callCount, 1, 'Only the latest update reaches the renderer')
+    assert.deepEqual(animate.firstCall.args[0], { w: 100 }, 'Latest transformed value is animated')
+    el.destroy()
+  } finally {
+    clock.restore()
+  }
   assert.end()
 })
 
@@ -849,7 +949,6 @@ test('Element - Layout with horizontal direction layout use cases', (assert) => 
   child1.set('w', CHILD_1_WIDTH)
 
   assert.equal(child1.node['w'], CHILD_1_WIDTH, 'Child 1 Node w parameter should be set')
-  assert.equal(child1.props.props['w'], CHILD_1_WIDTH, 'Child 1 Props w parameter should be set')
   assert.equal(
     child2.node['x'],
     CHILD_1_WIDTH + GAP,
@@ -875,7 +974,6 @@ test('Element - Layout with horizontal direction layout use cases', (assert) => 
 
   child2.set('w', CHILD_2_WIDTH)
   assert.equal(child2.node['w'], CHILD_2_WIDTH, 'Child 2 Node w parameter should be set')
-  assert.equal(child2.props.props['w'], CHILD_2_WIDTH, 'Child 2 Props w parameter should be set')
   assert.equal(layoutUpdateSpy.callCount, 3, 'Layout updated callback call count should be 3')
   assert.equal(
     layoutUpdateSpy.getCall(2).args[0].w,
@@ -921,11 +1019,6 @@ test('Element - Layout with vertical direction use case', (assert) => {
 
   assert.equal(child1.node['h'], CHILD_1_HEIGHT, 'Child 1 Node height parameter should be set')
   assert.equal(
-    child1.props.props['h'],
-    CHILD_1_HEIGHT,
-    'Child 1 Props height parameter should be set'
-  )
-  assert.equal(
     child2.node['y'],
     CHILD_1_HEIGHT + GAP,
     'Child 2 Node y parameter should be layout gap + Child 1 height'
@@ -950,7 +1043,6 @@ test('Element - Layout with vertical direction use case', (assert) => {
 
   child2.set('h', CHILD_2_HEIGHT)
   assert.equal(child2.node['h'], CHILD_2_HEIGHT, 'Child 2 Node height parameter should be set')
-  assert.equal(child2.props.props['h'], CHILD_2_HEIGHT, 'Child 2 Props h parameter should be set')
   assert.equal(layoutUpdateSpy.callCount, 3, 'Layout updated callback call count should be 3')
   assert.equal(
     layoutUpdateSpy.getCall(2).args[0].h,
@@ -974,7 +1066,6 @@ test('Element - Create Text Node', (assert) => {
   el.set('content', title)
 
   assert.equal(el.node['text'], title, 'Node text parameter should be set')
-  assert.equal(el.props.props['text'], title, 'Props text parameter should be set')
   assert.equal(el.props.raw['content'], title, "Props' raw map entry should be added")
   assert.end()
 })
@@ -986,23 +1077,16 @@ test('Element - Create Text Node with supported props', (assert) => {
 
   el.set('content', title)
   assert.equal(el.node['text'], title, 'Node text parameter should be set')
-  assert.equal(el.props.props['text'], title, 'Props text parameter should be set')
 
   el.set('textoverflow', true)
   assert.equal(el.node['overflowSuffix'], undefined, 'Node textoverflow parameter should be set')
-  assert.equal(
-    el.props.props['textoverflow'],
-    undefined,
-    'Props textoverflow parameter should be set'
-  )
+  assert.equal(el.node['textoverflow'], undefined, 'Props textoverflow parameter should be set')
 
   el.set('letterspacing', 10)
   assert.equal(el.node['letterSpacing'], 10, 'Node letterSpacing parameter should be set')
-  assert.equal(el.props.props['letterSpacing'], 10, 'Props letterSpacing parameter should be set')
 
   el.set('lineheight', 20)
   assert.equal(el.node['lineHeight'], 20, 'Node lineHeight parameter should be set')
-  assert.equal(el.props.props['lineHeight'], 20, 'Props lineHeight parameter should be set')
 
   assert.end()
 })
@@ -1018,11 +1102,9 @@ test('Element - Create Text Node with supported props 2', (assert) => {
 
   el.set('maxlines', 2)
   assert.equal(el.node['maxLines'], 2, 'Node maxLines parameter should be set')
-  assert.equal(el.props.props['maxLines'], 2, 'Props maxLines parameter should be set')
 
   el.set('align', 'center')
   assert.equal(el.node['textAlign'], 'center', 'Node textAlign parameter should be set')
-  assert.equal(el.props.props['textAlign'], 'center', 'Props textAlign parameter should be set')
 
   assert.end()
 })
@@ -1038,43 +1120,45 @@ test((assert) => {
 
   el.set('clipping', true)
   assert.equal(el.node['clipping'], true, 'Node clipping parameter should be set')
-  assert.equal(el.props.props['clipping'], true, 'Props clipping parameter should be set')
 
   el.set('overflow', true)
   assert.equal(el.node['clipping'], false, 'overflow attribute should set node clipping parameter')
-  assert.equal(el.props.props['clipping'], false, 'Props clipping parameter should be set')
 
   el.set('clipradius', 20)
   assert.equal(el.node['clipRadius'], 20, 'Node clipRadius parameter should be set')
-  assert.equal(el.props.props['clipRadius'], 20, 'Props clipRadius parameter should be set')
 
   assert.end()
 })
 
 test('Element - Transition an element property with progress callback', (assert) => {
   assert.capture(renderer, 'createNode', () => new CustomNode())
-
-  const el = createElement()
-
-  const progSpy = sinon.spy()
-
-  el.set('w', { transition: { value: 100, progress: progSpy } })
-
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
-  // assert.equal(progSpy.callCount, 10, 'Transition progress callback should be called 10 times')
+  const clock = sinon.useFakeTimers()
+  try {
+    const el = createElement()
+    const progSpy = sinon.spy()
+    el.set('w', { transition: { value: 100, progress: progSpy } })
+    clock.tick(300)
+    assert.equal(el.node.w, 100, 'Transition reaches its target')
+    assert.equal(progSpy.callCount, 10, 'Progress callback runs on animation ticks')
+  } finally {
+    clock.restore()
+  }
   assert.end()
 })
 
 test('Element - Transition an element property with end callback', (assert) => {
   assert.capture(renderer, 'createNode', () => new CustomNode())
-  const el = createElement()
-
-  const endSpy = sinon.spy()
-
-  el.set('w', { transition: { value: 100, end: endSpy } })
-
-  assert.equal(el.props.props['w'], 100, 'Props w parameter should be set')
-  // assert.ok(endSpy.calledOnce, 'Transition end callback should be called only once')
+  const clock = sinon.useFakeTimers()
+  try {
+    const el = createElement()
+    const endSpy = sinon.spy()
+    el.set('w', { transition: { value: 100, end: endSpy } })
+    clock.tick(300)
+    assert.equal(el.node.w, 100, 'Transition reaches its target')
+    assert.ok(endSpy.calledOnce, 'End callback runs once')
+  } finally {
+    clock.restore()
+  }
   assert.end()
 })
 
@@ -1087,7 +1171,6 @@ test('Element - Zero duration transition sets value directly without animating',
 
   el.set('w', { transition: { value: 200, duration: 0 } })
 
-  assert.equal(el.props.props['w'], 200, 'Props w parameter should be set to 200')
   assert.equal(customNode.w, 200, 'Node w should be set directly to 200')
   assert.equal(animateSpy.callCount, 0, 'animate should not be called for zero duration transition')
 
@@ -1126,7 +1209,7 @@ test('Element - Non-zero duration transition calls animate', (assert) => {
 
   el.set('w', { transition: { value: 300, duration: 500 } })
 
-  assert.equal(el.props.props['w'], 300, 'Props w parameter should be set to 300')
+  assert.equal(customNode.w, 0, 'Non-zero transition leaves the current value until animation')
   assert.equal(animateSpy.callCount, 0, 'animate is debounced via setTimeout(0)')
 
   setTimeout(() => {
@@ -1605,7 +1688,7 @@ test('Element - Set font property', (assert) => {
   assert.capture(renderer, 'createTextNode', () => new EventEmitter())
   const el = createElement({ props: { __textnode: true } })
   el.set('font', 'Arial')
-  assert.equal(el.props.props['fontFamily'], 'Arial', 'font should set fontFamily')
+  assert.equal(el.node['fontFamily'], 'Arial', 'font should set fontFamily')
   assert.end()
 })
 
@@ -1613,7 +1696,7 @@ test('Element - Set size property', (assert) => {
   assert.capture(renderer, 'createTextNode', () => new EventEmitter())
   const el = createElement({ props: { __textnode: true } })
   el.set('size', 24)
-  assert.equal(el.props.props['fontSize'], 24, 'size should set fontSize')
+  assert.equal(el.node['fontSize'], 24, 'size should set fontSize')
   assert.end()
 })
 
@@ -1621,19 +1704,19 @@ test('Element - Set maxwidth property', (assert) => {
   assert.capture(renderer, 'createTextNode', () => new EventEmitter())
   const el = createElement({ props: { __textnode: true } })
   el.set('maxwidth', 500)
-  assert.equal(el.props.props['maxWidth'], 500, 'maxwidth should set maxWidth')
-  assert.equal(el.props.props['contain'], 'width', 'maxwidth should set contain')
+  assert.equal(el.node['maxWidth'], 500, 'maxwidth should set maxWidth')
+  assert.equal(el.node['contain'], 'width', 'maxwidth should set contain')
   assert.end()
 })
 
 test('Element - ElementShader assignment (line 544)', (assert) => {
-  assert.capture(renderer, 'createNode', () => new EventEmitter())
+  const create = assert.capture(renderer, 'createNode', () => new EventEmitter())
   const shaderCapture = assert.capture(shaders, 'createElementShader', () => ({ type: 'shader' }))
   const el = element({ parent: { node: { w: 1920, h: 1080 } } }, {})
   el.populate({ parent: { node: new EventEmitter() }, shadow: { blur: 5 } })
   assert.ok(shaderCapture()[0], 'createElementShader should be called')
   assert.equal(el.props.elementShader, true, 'elementShader should be set to true')
-  assert.equal(el.props.props['shader'].type, 'shader', 'shader should be assigned')
+  assert.equal(create()[0].args[0].shader.type, 'shader', 'shader is passed to the renderer')
   assert.end()
 })
 
@@ -1652,7 +1735,7 @@ test('Element - Set maxheight property', (assert) => {
   assert.capture(renderer, 'createTextNode', () => new EventEmitter())
   const el = createElement({ props: { __textnode: true } })
   el.set('maxheight', 300)
-  assert.equal(el.props.props['contain'], 'height', 'maxheight should set contain to height')
+  assert.equal(el.node['contain'], 'height', 'maxheight should set contain to height')
   assert.end()
 })
 
@@ -1803,13 +1886,13 @@ test('Element - destroy clears native sprite state', (assert) => {
 })
 
 test('Element - holder identity is independent of interactivity', (assert) => {
-  assert.capture(renderer, 'createNode', () => new EventEmitter())
+  const create = assert.capture(renderer, 'createNode', () => new EventEmitter())
   for (const interactive of [true, false]) {
     const el = element({ parent: { node: { w: 1920, h: 1080 } } }, {})
     el.populate({ parent: { node: new EventEmitter() }, holder: true, interactive })
     assert.equal(el.props.holder, true, 'element remains a holder')
     assert.equal(
-      el.props.props.interactive,
+      create().at(-1).args[0].interactive,
       interactive,
       'renderer receives explicit interactivity'
     )

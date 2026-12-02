@@ -216,16 +216,15 @@ const layoutFn = function (config) {
  * Parses a percentage string or returns the value as-is.
  * @param {string|number} v - The value to parse (may be a percentage string).
  * @param {string} base - The base property name ('width' or 'height').
+ * @param {BlitsElement} element
  * @returns {number|string} The parsed value as a number or the original value.
- * @this {{ element: { config: { parent?: { node?: Record<string, number> } } } }}
  */
-const parsePercentage = function (v, base) {
+const parsePercentage = (v, base, element) => {
   if (typeof v !== 'string') {
     return v
   } else if (v.indexOf('%') === v.length - 1) {
     return (
-      (this.element.config.parent &&
-        (this.element.config.parent.node[base] || 0) * (parseFloat(v) / 100)) ||
+      (element.config.parent && (element.config.parent.node[base] || 0) * (parseFloat(v) / 100)) ||
       0
     )
   }
@@ -257,13 +256,10 @@ const colorMap = {
   right: 'colorRight',
 }
 
-const setTextureOption = (target, key, value) => {
-  const opts =
-    target.props['textureOptions'] ||
-    (target.element.node && target.element.node.textureOptions) ||
-    {}
+const setTextureOption = (target, key, value, element) => {
+  const opts = target.textureOptions || (element.node && element.node.textureOptions) || {}
   opts[key] = value
-  target.props['textureOptions'] = opts
+  target.textureOptions = opts
 }
 
 /**
@@ -280,122 +276,118 @@ let inspectorEnabled = null
 
 /**
  * @typedef {import('../../component.js').BlitsElement} BlitsElement
- *
- * This is always a BlitsElement
- * @this {BlitsElement} this
  */
 const propsTransformer = {
-  set parent(v) {
-    this.props['parent'] = v === 'root' ? renderer.root : v.node
+  __proto__: null,
+  parent(target, v) {
+    target['parent'] = v === 'root' ? renderer.root : v.node
   },
-  set rotation(v) {
-    this.props['rotation'] = v * (Math.PI / 180)
+  rotation(target, v) {
+    target['rotation'] = v * (Math.PI / 180)
   },
-  set rich(v) {
-    this.props['richText'] = v
+  rich(target, v) {
+    target['richText'] = v
   },
-  set w(v) {
-    const parsed = parsePercentage.call(this, v, 'w')
-    this.props['w'] = parsed
+  w(target, v, element) {
+    const parsed = parsePercentage(v, 'w', element)
+    target['w'] = parsed
     if (
-      this.___wrapper === true &&
-      this.element.component.eol !== true &&
-      this.element.component[symbols.holder] !== undefined
+      element.props.___wrapper === true &&
+      element.component.eol !== true &&
+      element.component[symbols.holder] !== undefined
     ) {
-      this.element.component[symbols.holder].set('w', parsed)
+      element.component[symbols.holder].set('w', parsed)
     }
   },
-  set h(v) {
-    const parsed = parsePercentage.call(this, v, 'h')
-    this.props['h'] = parsed
+  h(target, v, element) {
+    const parsed = parsePercentage(v, 'h', element)
+    target['h'] = parsed
     if (
-      this.___wrapper === true &&
-      this.element.component.eol !== true &&
-      this.element.component[symbols.holder] !== undefined
+      element.props.___wrapper === true &&
+      element.component.eol !== true &&
+      element.component[symbols.holder] !== undefined
     ) {
-      this.element.component[symbols.holder].set('h', parsed)
+      element.component[symbols.holder].set('h', parsed)
     }
   },
-  set x(v) {
-    this.props['x'] = parsePercentage.call(this, v, 'w')
+  x(target, v, element) {
+    target['x'] = parsePercentage(v, 'w', element)
   },
-  set y(v) {
-    this.props['y'] = parsePercentage.call(this, v, 'h')
+  y(target, v, element) {
+    target['y'] = parsePercentage(v, 'h', element)
   },
-  set z(v) {
-    this.props['zIndex'] = v
+  z(target, v) {
+    target['zIndex'] = v
   },
-  set zIndex(v) {
-    this.props['zIndex'] = v
+  zIndex(target, v) {
+    target['zIndex'] = v
   },
-  set color(v) {
+  color(target, v) {
     if (typeof v === 'number') {
-      this.props['color'] = v
+      target['color'] = v
     } else if (typeof v === 'string' && v.startsWith('{') === false) {
-      this.props['color'] = colors.normalize(v)
+      target['color'] = colors.normalize(v)
     } else if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
-      this.props['color'] = 0
-      Object.entries(v).forEach((color) => {
-        this.props[colorMap[color[0]]] = colors.normalize(color[1])
-      })
-    }
-  },
-  set src(v) {
-    if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
-      this.props['src'] = v.src
-      this.props['imageType'] = v.type
-      if ('keepAlive' in v) {
-        setTextureOption(this, 'preventCleanup', v.keepAlive === true)
+      target['color'] = 0
+      for (const key of Object.keys(v)) {
+        target[colorMap[key]] = colors.normalize(v[key])
       }
-    } else {
-      this.props['src'] = v
+    }
+  },
+  src(target, v, element) {
+    if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
+      target['imageType'] = v.type
+      if ('keepAlive' in v) {
+        setTextureOption(target, 'preventCleanup', v.keepAlive === true, element)
+      }
+      v = v.src
     }
 
-    if (this.raw['color'] === undefined) {
-      this.props['color'] = this.props['src'] ? 0xffffffff : 0x00000000
+    // Configure texture loading before invoking the renderer's src setter.
+    if (!('w' in element.props.raw) && !('h' in element.props.raw)) {
+      target['autosize'] = true
     }
-    // apply auto sizing when no width or height specified
-    if (!('w' in this.raw) && !('h' in this.raw)) {
-      this.props['autosize'] = true
-    }
-  },
-  set texture(v) {
-    this.props['texture'] = v
+    target['src'] = v
 
-    if (this.raw['color'] === undefined && (v === null || v === undefined)) {
-      this.props['color'] = 0x00000000
-    } else if (this.raw['color'] === undefined) {
-      this.props['color'] = 0xffffffff
+    if (element.props.raw['color'] === undefined) {
+      target['color'] = v ? 0xffffffff : 0x00000000
     }
   },
-  set image(v) {
-    this.raw['image'] = v
-    if (this.element[symbols.isSprite] === true && this.element.node) {
-      this.element._scheduleNativeSpriteSync()
-    }
-  },
-  set map(v) {
-    this.raw['map'] = v
-    if (this.element[symbols.isSprite] === true && this.element.node) {
-      this.element._scheduleNativeSpriteSync()
-    }
-  },
-  set frame(v) {
-    this.raw['frame'] = v
-    if (this.element[symbols.isSprite] === true && this.element.node) {
-      this.element._scheduleNativeSpriteSync()
-    }
-  },
-  set fit(v) {
-    const resizeMode = {}
+  texture(target, v, element) {
+    target['texture'] = v
 
+    if (element.props.raw['color'] === undefined && (v === null || v === undefined)) {
+      target['color'] = 0x00000000
+    } else if (element.props.raw['color'] === undefined) {
+      target['color'] = 0xffffffff
+    }
+  },
+  image(target, v, element) {
+    element.props.raw['image'] = v
+    if (element[symbols.isSprite] === true && element.node) {
+      element._scheduleNativeSpriteSync()
+    }
+  },
+  map(target, v, element) {
+    element.props.raw['map'] = v
+    if (element[symbols.isSprite] === true && element.node) {
+      element._scheduleNativeSpriteSync()
+    }
+  },
+  frame(target, v, element) {
+    element.props.raw['frame'] = v
+    if (element[symbols.isSprite] === true && element.node) {
+      element._scheduleNativeSpriteSync()
+    }
+  },
+  fit(target, v, element) {
     if (v === 'cover' || v === 'contain') {
-      setTextureOption(this, 'resizeMode', { type: v })
+      setTextureOption(target, 'resizeMode', { type: v }, element)
       return
     }
 
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
-      resizeMode['type'] = v.type || 'cover'
+      const resizeMode = { type: v.type || 'cover' }
 
       if (typeof v.position === 'number') {
         resizeMode['clipY'] = resizeMode['clipX'] = v.position
@@ -405,120 +397,120 @@ const propsTransformer = {
         resizeMode['clipX'] = 'x' in v.position === true ? v.position.x : null
         resizeMode['clipY'] = 'y' in v.position === true ? v.position.y : null
       }
-      setTextureOption(this, 'resizeMode', resizeMode)
+      setTextureOption(target, 'resizeMode', resizeMode, element)
     }
   },
-  set rtt(v) {
-    this.props['rtt'] = v
-    if (this.raw['color'] === undefined) {
-      this.props['color'] = v === true ? 0xffffffff : 0x00000000
+  rtt(target, v, element) {
+    target['rtt'] = v
+    if (element.props.raw['color'] === undefined) {
+      target['color'] = v === true ? 0xffffffff : 0x00000000
     }
   },
-  set mount(v) {
+  mount(target, v) {
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
       if ('x' in v === true) {
-        this.props['mountX'] = v.x
+        target['mountX'] = v.x
       }
       if ('y' in v === true) {
-        this.props['mountY'] = v.y
+        target['mountY'] = v.y
       }
     } else {
-      this.props['mountX'] = v
-      this.props['mountY'] = v
+      target['mountX'] = v
+      target['mountY'] = v
     }
   },
-  set pivot(v) {
+  pivot(target, v) {
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
       if ('x' in v === true) {
-        this.props['pivotX'] = v.x
+        target['pivotX'] = v.x
       }
       if ('y' in v === true) {
-        this.props['pivotY'] = v.y
+        target['pivotY'] = v.y
       }
     } else {
-      this.props['pivotX'] = v
-      this.props['pivotY'] = v
+      target['pivotX'] = v
+      target['pivotY'] = v
     }
   },
-  set scale(v) {
+  scale(target, v) {
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
       if ('x' in v === true) {
-        this.props['scaleX'] = v.x
+        target['scaleX'] = v.x
       }
       if ('y' in v === true) {
-        this.props['scaleY'] = v.y
+        target['scaleY'] = v.y
       }
     } else {
-      this.props['scaleX'] = v
-      this.props['scaleY'] = v
+      target['scaleX'] = v
+      target['scaleY'] = v
     }
   },
-  set show(v) {
+  show(target, v, element) {
     if (v) {
-      this.props['alpha'] = this.raw['alpha'] !== undefined ? this.raw['alpha'] : 1
+      target['alpha'] = element.props.raw['alpha'] !== undefined ? element.props.raw['alpha'] : 1
     } else {
-      this.props['alpha'] = 0
+      target['alpha'] = 0
     }
   },
-  set alpha(v) {
-    if (this.raw['show'] === undefined || this.raw['show'] == true) {
-      this.props['alpha'] = v
+  alpha(target, v, element) {
+    if (element.props.raw['show'] === undefined || element.props.raw['show'] == true) {
+      target['alpha'] = v
     }
   },
-  set rounded(v) {
-    this.props['rounded'] = v
-    if (this.element.node !== undefined && this.elementShader === true) {
+  rounded(target, v, element) {
+    target['rounded'] = v
+    if (element.node !== undefined && element.props.elementShader === true) {
       if (
         Array.isArray(v) === false &&
         (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v))))
       ) {
-        this.element.node.props['shader'].props = v
+        element.node.props['shader'].props = v
       } else {
         if (isArrayString(v) === true) {
           v = JSON.parse(v)
         }
-        this.element.node.props['shader'].props.radius = v
+        element.node.props['shader'].props.radius = v
       }
     }
   },
-  set border(v) {
-    this.props['border'] = v
+  border(target, v, element) {
+    target['border'] = v
 
     if (
-      this.element.node !== undefined &&
-      this.elementShader === true &&
+      element.node !== undefined &&
+      element.props.elementShader === true &&
       (typeof v === 'object' || isObjectString(v) === true)
     ) {
       v = shaders.parseProps(v)
-      const shader = this.element.node.props['shader']
+      const shader = element.node.props['shader']
       let prefix = shader.shaderKey.startsWith('rounded') ? 'border-' : ''
       for (const key in v) {
-        this.element.node.props['shader'].props[prefix + key] = v[key]
+        element.node.props['shader'].props[prefix + key] = v[key]
       }
     }
   },
-  set shadow(v) {
-    this.props['shadow'] = v
+  shadow(target, v, element) {
+    target['shadow'] = v
     if (
-      this.element.node !== undefined &&
-      this.elementShader === true &&
+      element.node !== undefined &&
+      element.props.elementShader === true &&
       (typeof v === 'object' || isObjectString(v) === true)
     ) {
       v = shaders.parseProps(v)
-      const shader = this.element.node.props['shader']
+      const shader = element.node.props['shader']
       let prefix = shader.shaderKey.startsWith('rounded') ? 'shadow-' : ''
       for (const key in v) {
-        this.element.node.props['shader'].props[prefix + key] = v[key]
+        element.node.props['shader'].props[prefix + key] = v[key]
       }
     }
   },
-  set shader(v) {
+  shader(target, v, element) {
     let type = v
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
       type = v.type
       v = shaders.parseProps(v)
     }
-    const target = this.element.node !== undefined ? this.element.node : this.props
+    target = element.node !== undefined ? element.node : target
     //if v remains a string we can change shader types
     if (typeof v === 'string') {
       target['shader'] = renderer.createShader(type)
@@ -536,66 +528,58 @@ const propsTransformer = {
     }
     target['shader'] = renderer.createShader('DefaultShader')
   },
-  set clipping(v) {
-    this.props['clipping'] = v
+  clipping(target, v) {
+    target['clipping'] = v
   },
-  set clipradius(v) {
-    this.props['clipRadius'] = v
+  clipradius(target, v) {
+    target['clipRadius'] = v
   },
-  set overflow(v) {
-    this.props['clipping'] = !!!v
+  overflow(target, v) {
+    target['clipping'] = !!!v
   },
-  set font(v) {
-    this.props['fontFamily'] = v
+  font(target, v) {
+    target['fontFamily'] = v
   },
-  set size(v) {
-    this.props['fontSize'] = v
+  size(target, v) {
+    target['fontSize'] = v
   },
-  set maxwidth(v) {
-    this.props['maxWidth'] = v
-    if (this.manualTextContain === true) {
+  maxwidth(target, v, element) {
+    target['maxWidth'] = v
+    if (element.props.manualTextContain === true) {
       return
     }
-    if (this.props['contain'] === 'height') {
-      this.props['contain'] = 'both'
+    target['contain'] = element.props.raw.maxheight !== undefined ? 'both' : 'width'
+  },
+  maxheight(target, v, element) {
+    target['maxHeight'] = v
+    if (element.props.manualTextContain === true) {
       return
     }
-    this.props['contain'] = 'width'
+    target['contain'] = element.props.raw.maxwidth !== undefined ? 'both' : 'height'
   },
-  set maxheight(v) {
-    this.props['maxHeight'] = v
-    if (this.manualTextContain === true) {
-      return
-    }
-    if (this.props['contain'] === 'width') {
-      this.props['contain'] = 'both'
-      return
-    }
-    this.props['contain'] = 'height'
+  maxlines(target, v) {
+    target['maxLines'] = v
   },
-  set maxlines(v) {
-    this.props['maxLines'] = v
+  textoverflow(target, v) {
+    target['overflowSuffix'] = v === false ? ' ' : v === true ? undefined : v
   },
-  set textoverflow(v) {
-    this.props['overflowSuffix'] = v === false ? ' ' : v === true ? undefined : v
+  letterspacing(target, v) {
+    target['letterSpacing'] = v || 1
   },
-  set letterspacing(v) {
-    this.props['letterSpacing'] = v || 1
+  lineheight(target, v) {
+    target['lineHeight'] = v
   },
-  set lineheight(v) {
-    this.props['lineHeight'] = v
+  contain(target, v, element) {
+    target['contain'] = v
+    element.props.manualTextContain = true
   },
-  set contain(v) {
-    this.props['contain'] = v
-    this.manualTextContain = true
+  align(target, v) {
+    target['textAlign'] = v
   },
-  set align(v) {
-    this.props['textAlign'] = v
+  content(target, v) {
+    target['text'] = '' + v
   },
-  set content(v) {
-    this.props['text'] = '' + v
-  },
-  set placement(v) {
+  placement(target, v, element) {
     let x, y
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
       if ('x' in v === true) {
@@ -610,38 +594,51 @@ const propsTransformer = {
 
     // Set X position
     if (x === 'center') {
-      this.x = '50%'
-      this.props['mountX'] = 0.5
+      propsTransformer.x(target, '50%', element)
+      target['mountX'] = 0.5
     } else if (x === 'right') {
-      this.x = '100%'
-      this.props['mountX'] = 1
+      propsTransformer.x(target, '100%', element)
+      target['mountX'] = 1
     }
 
     // Set Y position
     if (y === 'middle') {
-      this.y = '50%'
-      this.props['mountY'] = 0.5
+      propsTransformer.y(target, '50%', element)
+      target['mountY'] = 0.5
     } else if (y === 'bottom') {
-      this.y = '100%'
-      this.props['mountY'] = 1
+      propsTransformer.y(target, '100%', element)
+      target['mountY'] = 1
     }
   },
-  set 'inspector-data'(v) {
+  'inspector-data'(target, v) {
     // Skip processing if inspector is not enabled for performance optimization
     if (inspectorEnabled === false) {
       return
     }
 
     if (typeof v === 'object' || (isObjectString(v) === true && (v = parseToObject(v)))) {
-      this.props['data'] = v
+      target['data'] = v
     }
   },
-  set interactive(v) {
-    this.props['interactive'] = v
+  interactive(target, v) {
+    target['interactive'] = v
   },
 }
 
 export const elementAttributes = Object.keys(propsTransformer)
+
+/**
+ * Writes renderer properties into a creation config, live node, or transition patch.
+ * Framework state stays on the element, independent of the output destination.
+ */
+const transformProp = (element, target, key, value) => {
+  const transform = propsTransformer[key]
+  if (transform !== undefined) {
+    transform(target, unpackTransition(value), element)
+  } else {
+    element.props[key] = unpackTransition(value)
+  }
+}
 
 const Element = {
   /**
@@ -671,9 +668,8 @@ const Element = {
       }
     }
 
-    this.props.element = this
-
-    this.props['parent'] = props['parent'] || this.config.parent
+    const nodeProps = props.__textnode === true ? { ...textDefaults } : {}
+    propsTransformer.parent(nodeProps, props['parent'] || this.config.parent)
     //@ts-ignore This might be a left over from the old code?
     delete props.parent
 
@@ -690,26 +686,24 @@ const Element = {
         props['shadow'] !== undefined)
     ) {
       this.props.elementShader = true
-      this.props.props['shader'] = shaders.createElementShader(props)
+      nodeProps['shader'] = shaders.createElementShader(props)
     }
 
     for (let i = 0; i < length; i++) {
       const key = propKeys[i]
       const value = props[key]
       if (value !== undefined) {
-        this.props[key] = unpackTransition(value)
+        transformProp(this, nodeProps, key, value)
       }
     }
 
     // correct for default white nodes (but not for text nodes)
-    if (this.props.props['color'] === undefined && '__textnode' in props === false) {
-      this.props.props['color'] = 0
+    if (nodeProps['color'] === undefined && '__textnode' in props === false) {
+      nodeProps['color'] = 0
     }
     const isTextNode = props.__textnode
     this.node =
-      isTextNode === true
-        ? renderer.createTextNode({ ...textDefaults, ...this.props.props })
-        : renderer.createNode(this.props.props)
+      isTextNode === true ? renderer.createTextNode(nodeProps) : renderer.createNode(nodeProps)
 
     if (this.props['holder'] === true) {
       holderComponentMap.set(this.node, this.component)
@@ -737,7 +731,7 @@ const Element = {
       this.triggerLayout = layoutFn.bind(this)
     }
 
-    updateLayoutParent(this, this.props.props.parent)
+    updateLayoutParent(this, nodeProps.parent)
     const membership = layoutParents.get(this)
     const layoutParent = membership === undefined ? undefined : membership.layout
     if (layoutParent !== undefined) {
@@ -756,26 +750,17 @@ const Element = {
       return
     }
 
-    // Early return if element is destroyed (props.props is null)
-    if (this.props.props === undefined || this.props.props === null) {
-      return
-    }
-
     // Initialize data object if it doesn't exist
     if (this.props['data'] === undefined) {
       this.props['data'] = {}
     }
-    if (this.props.props['data'] === undefined) {
-      this.props.props['data'] = {}
-    }
 
     // Merge framework data (blits-* keys data attributes)
     Object.assign(this.props['data'], data)
-    Object.assign(this.props.props['data'], data)
 
     // Sync to renderer node so inspector can see it
     if (this.node !== undefined && this.node !== null) {
-      this.node.data = { ...this.props.props['data'] }
+      this.node.data = { ...this.node.data, ...this.props['data'] }
     }
   },
   /**
@@ -881,31 +866,21 @@ const Element = {
       return
     }
 
-    this.props.props = {}
-    // @ts-ignore
-    this.props[prop] = unpackTransition(value)
-
-    const propsKeys = Object.keys(this.props.props)
-
-    if (propsKeys.length === 1) {
-      if (isTransition(value) === true && isZeroDurationTransition(value) === false) {
-        return this.animate(propsKeys[0], this.props.props[propsKeys[0]], value.transition)
+    if (isTransition(value) === true && isZeroDurationTransition(value) === false) {
+      const target = {}
+      transformProp(this, target, prop, value)
+      const propsKeys = Object.keys(target)
+      if (propsKeys.length === 1) {
+        return this.animate(propsKeys[0], target[propsKeys[0]], value.transition)
       }
-      // set the prop to the value on the node
-      this.node[propsKeys[0]] = this.props.props[propsKeys[0]]
-    } else {
       for (let i = 0; i < propsKeys.length; i++) {
-        // todo: fix code duplication
-        if (isTransition(value) === true && isZeroDurationTransition(value) === false) {
-          this.animate(propsKeys[i], this.props.props[propsKeys[i]], value.transition)
-        } else {
-          // set the prop to the value on the node
-          this.node[propsKeys[i]] = this.props.props[propsKeys[i]]
-        }
+        this.animate(propsKeys[i], target[propsKeys[i]], value.transition)
       }
+    } else {
+      transformProp(this, this.node, prop, value)
     }
 
-    if (prop === 'parent') updateLayoutParent(this, this.props.props.parent)
+    if (prop === 'parent') updateLayoutParent(this, this.node.parent)
     const membership = layoutParents.get(this)
     const layoutParent = membership === undefined ? undefined : membership.layout
     if (layoutParent !== undefined && layoutParent.eol !== true) {
@@ -1082,8 +1057,6 @@ const Element = {
     delete this.config
 
     this.props.raw = {}
-    this.props.element = null
-    this.props.props = null
     this.props = {}
     delete this.props
 
@@ -1142,7 +1115,7 @@ export default (config, component) => {
   }
   return Object.assign(Object.create(Element), {
     eol: false,
-    props: Object.assign(Object.create(propsTransformer), { props: {} }),
+    props: {},
     scheduledTransitions: {},
     debounceTimeouts: {},
     config,
