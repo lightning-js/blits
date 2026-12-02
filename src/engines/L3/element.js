@@ -1056,8 +1056,7 @@ const Element = {
     this.config = null
     delete this.config
 
-    this.props.raw = {}
-    this.props = {}
+    this.props.raw = null
     delete this.props
 
     this.triggerLayout = null
