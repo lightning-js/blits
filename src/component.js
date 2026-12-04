@@ -88,10 +88,10 @@ export const componentMap = new WeakMap()
  * @typedef {Object} BlitsElementProps
  * @property {boolean} __textnode - Indicates if the element is a text node.
  * @property {boolean} __layout - Indicates if the element is a layout node.
- * @property {BlitsElement} element - The element to which the props belong?? Do we need this?
  * @property {BlitsElementConfig} config - Configuration object for the element.
- * @property {Object<string, any>} props - The props object containing the properties of the element.
  * @property {Object<string, any>} raw - The raw input props.
+ * @property {boolean} [elementShader] - Whether the element uses an automatically created shader.
+ * @property {boolean} [manualTextContain] - Whether text containment was explicitly set.
  * @property {Object<string, any>} scheduledTransitions - Tracks transitions by property name.
  *
  * @typedef {Object} BlitsElement
@@ -101,7 +101,7 @@ export const componentMap = new WeakMap()
  * @property {number} counter - Unique counter used for shader workarounds. FIXME?
  * @property {string[]} effectNames - Names of active shader effects.
  * @property {any} node - The underlying renderer node (e.g., WebGL node or text node).
- * @property {BlitsElementProps} props - Proxy-like object containing transformed props.
+ * @property {BlitsElementProps} props - Framework metadata and raw input props; renderer props are transformed directly into their destination.
  * @property {Object<string, any>} scheduledTransitions - Tracks transitions by property name.
  * @property {Object<string, ReturnType<typeof setTimeout>>} debounceTimeouts - Pending animation debounce timers.
  * @property {any} [_spriteState] - Native Sprite texture cache (L3 only).
