@@ -1,5 +1,9 @@
 # Changelog
 
+# 2.18.0
+
+- Optimized Element prop updates, improving memory usage and boosting performance with ~30%
+
 # 2.17.1
 
 _27 nov 2026_
