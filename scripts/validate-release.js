@@ -46,7 +46,7 @@ if (packageLock.packages?.['']?.version !== version) {
 }
 
 const changelog = fs.readFileSync('CHANGELOG.md', 'utf8')
-const lines = changelog.split('\n')
+const lines = changelog.split(/\r?\n/)
 const versionHeading = `# ${version}`
 const versionHeadings = lines.reduce((indices, line, index) => {
   if (/^# (0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(line)) {
