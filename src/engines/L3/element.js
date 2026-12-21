@@ -213,21 +213,67 @@ const layoutFn = function (config) {
 }
 
 /**
+ * Keeps track of the percentage used for a prop, so it can be recalculated
+ * when the dimensions of the parent change.
+ * @param {BlitsElement} element
+ * @param {string} prop - The prop using the percentage ('w', 'h', 'x' or 'y').
+ * @param {string} v - The percentage string.
+ */
+const trackPercentage = (element, prop, v) => {
+  // a component's wrapper defines the dimensions of its own parent (the holder)
+  if (element.props.___wrapper === true) return
+  if (element.percentages === undefined) {
+    element.percentages = { w: undefined, h: undefined, x: undefined, y: undefined }
+    const parent = element.config.parent
+    if (parent.percentageChildren === undefined) parent.percentageChildren = []
+    parent.percentageChildren.push(element)
+  }
+  element.percentages[prop] = v
+}
+
+/**
+ * Recalculates the percentages that are based on the changed dimension of an element.
+ * @param {BlitsElement} parent
+ * @param {string} base - The changed dimension ('w' or 'h').
+ */
+const updatePercentages = (parent, base) => {
+  // a layout is sized by its children, not the other way around
+  if (layouts.has(parent.node) === true) return
+  const children = parent.percentageChildren
+  const position = base === 'w' ? 'x' : 'y'
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]
+    const percentages = child.percentages
+    if (percentages[position] !== undefined) {
+      propsTransformer[position](child.node, percentages[position], child)
+    }
+    if (percentages[base] !== undefined) {
+      propsTransformer[base](child.node, percentages[base], child)
+      if (child.percentageChildren !== undefined) updatePercentages(child, base)
+    }
+    const membership = layoutParents.get(child)
+    if (membership !== undefined && membership.layout.eol !== true) {
+      membership.layout.triggerLayout(membership.layout.props)
+    }
+  }
+}
+
+/**
  * Parses a percentage string or returns the value as-is.
  * @param {string|number} v - The value to parse (may be a percentage string).
- * @param {string} base - The base property name ('width' or 'height').
+ * @param {string} base - The base property name ('w' or 'h').
  * @param {BlitsElement} element
+ * @param {string} prop - The prop the value is used for ('w', 'h', 'x' or 'y').
  * @returns {number|string} The parsed value as a number or the original value.
  */
-const parsePercentage = (v, base, element) => {
-  if (typeof v !== 'string') {
-    return v
-  } else if (v.indexOf('%') === v.length - 1) {
-    return (
-      (element.config.parent && (element.config.parent.node[base] || 0) * (parseFloat(v) / 100)) ||
-      0
-    )
+const parsePercentage = (v, base, element, prop) => {
+  if (typeof v === 'string' && v.indexOf('%') === v.length - 1) {
+    const parent = element.config.parent
+    if (parent === undefined || parent === null) return 0
+    trackPercentage(element, prop, v)
+    return (parent.node[base] || 0) * (parseFloat(v) / 100) || 0
   }
+  if (element.percentages !== undefined) element.percentages[prop] = undefined
   return v
 }
 
@@ -289,7 +335,7 @@ const propsTransformer = {
     target['richText'] = v
   },
   w(target, v, element) {
-    const parsed = parsePercentage(v, 'w', element)
+    const parsed = parsePercentage(v, 'w', element, 'w')
     target['w'] = parsed
     if (
       element.props.___wrapper === true &&
@@ -300,7 +346,7 @@ const propsTransformer = {
     }
   },
   h(target, v, element) {
-    const parsed = parsePercentage(v, 'h', element)
+    const parsed = parsePercentage(v, 'h', element, 'h')
     target['h'] = parsed
     if (
       element.props.___wrapper === true &&
@@ -311,10 +357,10 @@ const propsTransformer = {
     }
   },
   x(target, v, element) {
-    target['x'] = parsePercentage(v, 'w', element)
+    target['x'] = parsePercentage(v, 'w', element, 'x')
   },
   y(target, v, element) {
-    target['y'] = parsePercentage(v, 'h', element)
+    target['y'] = parsePercentage(v, 'h', element, 'y')
   },
   z(target, v) {
     target['zIndex'] = v
@@ -878,6 +924,9 @@ const Element = {
       }
     } else {
       transformProp(this, this.node, prop, value)
+      if (this.percentageChildren !== undefined && (prop === 'w' || prop === 'h')) {
+        updatePercentages(this, prop)
+      }
     }
 
     if (prop === 'parent') updateLayoutParent(this, this.node.parent)
@@ -972,6 +1021,15 @@ const Element = {
       })
     }
 
+    if (this.percentageChildren !== undefined && (prop === 'w' || prop === 'h')) {
+      const update = () => {
+        if (this.eol !== true) updatePercentages(this, prop)
+      }
+      f.on('tick', update)
+      // no tick is fired for the final value
+      f.once('stopped', update)
+    }
+
     if (transition.progress !== undefined && typeof transition.progress === 'function') {
       let prevProgress = 0
       f.on('tick', (_node, { progress }) => {
@@ -1016,6 +1074,12 @@ const Element = {
     updateLayoutParent(this, undefined, true)
     layouts.delete(this.node)
     if (this.layoutChildren !== undefined) this.layoutChildren.length = 0
+
+    if (this.percentages !== undefined) {
+      const siblings = this.config.parent.percentageChildren
+      // :for teardown destroys from the end, so search from the end
+      siblings.splice(siblings.lastIndexOf(this), 1)
+    }
 
     Log.debug('Deleting Node', this.nodeId)
 

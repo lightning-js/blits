@@ -38,6 +38,8 @@ Besides using values in pixels (i.e. `w="100" h="300"`), you can also specify _p
 The percentage value specified for `w` and `x` will be calculated as the percentage of the _width_ (`w`) of the parent element.
 And the percentage specified for `h` and `y` will use the _height_ (`h`) of the parent element as the base of the percentage calculation.
 
+When the `w` or `h` of the parent element changes, either directly or through a transition, the percentages are recalculated. This doesn't apply to children of a `<Layout>`, as a Layout takes its dimensions from its children. When a percentage is passed as a prop to a component, the prop itself is calculated only once, when the component is created.
+
 ### Predefined placement options
 
 In addition to the absolute positions that Blits and Lightning use, there are a few predefined placement options available. By adding the `placement`-attribute to an Element we can easily align it to the _center_, _left_, _right_, _top_, _bottom_, or even a combination like `{y: 'middle', x: 'left'}`, without having to calculate the positions yourself.

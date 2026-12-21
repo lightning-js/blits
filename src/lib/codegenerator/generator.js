@@ -163,6 +163,9 @@ const verifyVariables = function (value, renderCode, isContentKey = false, type 
   }
 }
 
+const isPercentage = (key, value) =>
+  (key === 'w' || key === 'h' || key === 'x' || key === 'y') && /^[\d.]+%$/.test(value)
+
 const generateElementCode = function (
   templateObject,
   parent = false,
@@ -265,7 +268,10 @@ const generateElementCode = function (
         verifyVariables(value, renderCode, key === 'content')
       }
       renderCode.push(
-        `elementConfigs[${counter}]['${key}'] = ${cast(value, key, options.component)}`
+        `elementConfigs[${counter}]['${key}'] = ${
+          // keep percentages as is, so the Element can update them when its parent changes
+          isPercentage(key, value) === true ? `'${value}'` : cast(value, key, options.component)
+        }`
       )
     }
   })
