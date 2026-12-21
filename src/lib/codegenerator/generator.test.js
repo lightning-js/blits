@@ -463,8 +463,8 @@ test('Generate code for a template with a single element with attributes with nu
 
     elementConfigs[0]['x'] = 1000
     elementConfigs[0]['y'] = 100
-    elementConfigs[0]['h'] = parent.node.h * (45 / 100)
-    elementConfigs[0]['w'] = parent.node.w * (45.45 / 100)
+    elementConfigs[0]['h'] = '45%'
+    elementConfigs[0]['w'] = '45.45%'
     elementConfigs[0]['one'] = "Pure String"
     elementConfigs[0]['two'] = "123abc"
     elementConfigs[0]['three'] = 1
@@ -2132,8 +2132,8 @@ test('Generate code for a template with custom components with argument value as
 
     elementConfigs[1]['x'] = 1000
     elementConfigs[1]['y'] = 100
-    elementConfigs[1]['h'] = parent.node.h * (45 / 100)
-    elementConfigs[1]['w'] = parent.node.w * (45.45 / 100)
+    elementConfigs[1]['h'] = '45%'
+    elementConfigs[1]['w'] = '45.45%'
     elementConfigs[1]['one'] = "Pure String"
     elementConfigs[1]['two'] = "123abc"
     elementConfigs[1]['three'] = 1
@@ -3427,10 +3427,10 @@ test('Generate code for a template with a single element with attributes with pe
     parent = elms[0]
     elementConfigs[1] = {}
     elms[1] = this.element({ parent: parent || 'root' }, inSlot === true ? slotComponent : component)
-    elementConfigs[1]['w'] = parent.node.w * (50 / 100)
-    elementConfigs[1]['h'] = parent.node.h * (40 / 100)
-    elementConfigs[1]['x'] = parent.node.w * (10 / 100)
-    elementConfigs[1]['y'] = parent.node.h * (20 / 100)
+    elementConfigs[1]['w'] = '50%'
+    elementConfigs[1]['h'] = '40%'
+    elementConfigs[1]['x'] = '10%'
+    elementConfigs[1]['y'] = '20%'
     elms[1].populate(elementConfigs[1])
     if (inSlot === true) {
         slotChildCounter -= 1

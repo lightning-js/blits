@@ -372,6 +372,97 @@ test('Element- Set `y` property in percentage', (assert) => {
   assert.end()
 })
 
+test('Element - Percentages follow the dimensions of the parent', (assert) => {
+  assert.capture(renderer, 'createNode', (props) => Object.assign(new EventEmitter(), props))
+  const parent = createElement({ props: { w: 200, h: 100 } })
+  const child = element({ parent }, {})
+  child.populate({ parent, w: '50%', h: '50%', x: '10%', y: '20%' })
+  const grandChild = element({ parent: child }, {})
+  grandChild.populate({ parent: child, w: '50%', h: 10 })
+
+  parent.set('w', 400)
+
+  assert.equal(child.node.w, 200, 'Width should follow the parent width')
+  assert.equal(child.node.x, 40, 'X should follow the parent width')
+  assert.equal(child.node.h, 50, 'Height should not change with the parent width')
+  assert.equal(grandChild.node.w, 100, 'Nested percentages should be updated')
+
+  parent.set('h', 300)
+
+  assert.equal(child.node.h, 150, 'Height should follow the parent height')
+  assert.equal(child.node.y, 60, 'Y should follow the parent height')
+  assert.equal(grandChild.node.h, 10, 'Fixed dimensions should not change')
+  assert.end()
+})
+
+test('Element - Percentages stop following the parent when replaced or destroyed', (assert) => {
+  assert.capture(renderer, 'createNode', (props) =>
+    Object.assign(new EventEmitter(), props, { destroy() {} })
+  )
+  const parent = createElement({ props: { w: 200, h: 100 } })
+  const child = element({ parent }, {})
+  child.populate({ parent, w: '50%' })
+  const sibling = element({ parent }, {})
+  sibling.populate({ parent, w: '25%' })
+
+  child.set('w', 30)
+  parent.set('w', 400)
+  assert.equal(child.node.w, 30, 'A fixed value should replace the percentage')
+
+  child.set('w', '10%')
+  parent.set('w', 500)
+  assert.equal(child.node.w, 50, 'A percentage set later should follow the parent')
+
+  child.destroy()
+  assert.doesNotThrow(() => parent.set('w', 1000), 'Destroyed children should be ignored')
+  assert.equal(sibling.node.w, 250, 'Remaining children should still follow the parent')
+  assert.end()
+})
+
+test('Element - Placement follows the dimensions of the parent', (assert) => {
+  assert.capture(renderer, 'createNode', (props) => Object.assign(new EventEmitter(), props))
+  const parent = createElement({ props: { w: 200, h: 100 } })
+  const child = element({ parent }, {})
+  child.populate({ parent, placement: { x: 'center', y: 'bottom' } })
+
+  parent.set('w', 400)
+  parent.set('h', 300)
+
+  assert.equal(child.node.x, 200, 'Child should stay centered')
+  assert.equal(child.node.y, 300, 'Child should stay at the bottom')
+  assert.end()
+})
+
+test('Element - Percentages follow a transition of the parent', (assert) => {
+  assert.capture(renderer, 'createNode', (props) => Object.assign(new EventEmitter(), props))
+  const parent = createElement({ props: { w: 200, h: 100 } })
+  const child = element({ parent }, {})
+  child.populate({ parent, w: '50%' })
+  const animation = Object.assign(new EventEmitter(), { state: 'idle', start() {}, stop() {} })
+  parent.node.animate = () => animation
+
+  parent._executeAnimation('w', 400, { duration: 100 })
+  parent.node.w = 300
+  animation.emit('tick', parent.node, { progress: 0.5 })
+  assert.equal(child.node.w, 150, 'Child should be updated during the transition')
+
+  parent.node.w = 400
+  animation.emit('stopped')
+  assert.equal(child.node.w, 200, 'Child should be updated when the transition ends')
+  assert.end()
+})
+
+test('Element - Percentages on a component wrapper do not follow their own holder', (assert) => {
+  assert.capture(renderer, 'createNode', (props) => Object.assign(new EventEmitter(), props))
+  const holder = createElement({ props: { w: 200, h: 100 } })
+  const wrapper = element({ parent: holder }, { [symbols.holder]: holder })
+  wrapper.populate({ ___wrapper: true, parent: holder, w: '50%' })
+
+  assert.equal(wrapper.node.w, 100, 'Wrapper should be half of the initial holder width')
+  assert.equal(holder.node.w, 100, 'Holder should take over the wrapper width')
+  assert.end()
+})
+
 test('Element - Set `mount` property', (assert) => {
   assert.capture(renderer, 'createNode', () => new EventEmitter())
   const el = createElement()
